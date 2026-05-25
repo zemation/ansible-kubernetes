@@ -1,0 +1,10 @@
+---
+# Kubernetes version
+kubernetes_version: "1.32"
+
+# Pod network CIDR - required by Flannel, do not change
+pod_network_cidr: "10.244.0.0/16"
+
+# Flannel manifest
+flannel_manifest_url: "https://raw.githubusercontent.com/flannel-io/flannel/master/Documentation/kube-flannel.yml"
+

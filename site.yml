@@ -1,0 +1,30 @@
+---
+- name: Apply common configuration to all cluster nodes
+  hosts: k8s_cluster
+  gather_facts: true
+  roles:
+    - common
+
+- name: Install and configure containerd
+  hosts: k8s_cluster
+  gather_facts: false
+  roles:
+    - containerd
+
+- name: Install Kubernetes packages
+  hosts: k8s_cluster
+  gather_facts: false
+  roles:
+    - kubernetes
+
+- name: Bootstrap Kubernetes master node
+  hosts: k8s_master
+  gather_facts: true
+  roles:
+    - master
+
+- name: Join worker nodes to the cluster
+  hosts: k8s_workers
+  gather_facts: false
+  roles:
+    - worker

@@ -1,0 +1,86 @@
+---
+- name: Check if cluster is already initialized
+  stat:
+    path: /etc/kubernetes/admin.conf
+  register: kubeadm_init_check
+
+- name: Initialize Kubernetes control plane
+  command: >
+    kubeadm init
+    --pod-network-cidr={{ pod_network_cidr }}
+    --control-plane-endpoint={{ inventory_hostname }}
+    --node-name={{ inventory_hostname_short }}
+  when: not kubeadm_init_check.stat.exists
+  register: kubeadm_init_output
+
+- name: Create .kube directory for root
+  file:
+    path: /root/.kube
+    state: directory
+    mode: '0750'
+
+- name: Copy admin.conf to root .kube/config
+  copy:
+    src: /etc/kubernetes/admin.conf
+    dest: /root/.kube/config
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Create .kube directory for ansible user
+  file:
+    path: "{{ ansible_user_dir }}/.kube"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0750'
+
+- name: Copy admin.conf to ansible user .kube/config
+  copy:
+    src: /etc/kubernetes/admin.conf
+    dest: "{{ ansible_user_dir }}/.kube/config"
+    remote_src: true
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+
+- name: Create local .kube directory
+  local_action:
+    module: file
+    path: "{{ lookup('env', 'HOME') }}/.kube"
+    state: directory
+    mode: '0750'
+  become: false
+
+- name: Fetch kubeconfig to local machine
+  fetch:
+    src: /etc/kubernetes/admin.conf
+    dest: "{{ lookup('env', 'HOME') }}/.kube/config"
+    flat: true
+
+- name: Apply Flannel CNI manifest
+  command: kubectl apply -f {{ flannel_manifest_url }}
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: flannel_apply
+  changed_when: "'created' in flannel_apply.stdout or 'configured' in flannel_apply.stdout"
+
+- name: Wait for control plane node to become Ready
+  command: kubectl get node {{ inventory_hostname_short }} -o jsonpath='{.status.conditions[-1].type}'
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: node_ready
+  until: node_ready.stdout == "Ready"
+  retries: 20
+  delay: 15
+  changed_when: false
+
+- name: Generate kubeadm join token
+  command: kubeadm token create --print-join-command
+  register: join_command_output
+  changed_when: false
+
+- name: Store join command as a fact
+  set_fact:
+    kubeadm_join_command: "{{ join_command_output.stdout }}"

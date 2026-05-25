@@ -1,0 +1,96 @@
+---
+- name: Load overlay kernel module
+  modprobe:
+    name: overlay
+    state: present
+
+- name: Load br_netfilter kernel module
+  modprobe:
+    name: br_netfilter
+    state: present
+
+- name: Persist kernel modules across reboots
+  copy:
+    dest: /etc/modules-load.d/k8s.conf
+    content: |
+      overlay
+      br_netfilter
+    mode: '0644'
+
+- name: Set required sysctl parameters
+  sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/k8s.conf
+    reload: true
+    state: present
+  loop:
+    - { key: "net.bridge.bridge-nf-call-iptables",  value: "1" }
+    - { key: "net.bridge.bridge-nf-call-ip6tables", value: "1" }
+    - { key: "net.ipv4.ip_forward",                 value: "1" }
+
+- name: Confirm swap is disabled
+  command: swapon --show
+  register: swap_check
+  changed_when: false
+  failed_when: swap_check.stdout != ""
+
+- name: Open firewall ports on master nodes
+  firewalld:
+    port: "{{ item }}"
+    permanent: true
+    state: enabled
+    immediate: true
+  loop:
+    - 6443/tcp    # Kubernetes API server
+    - 2379/tcp    # etcd client
+    - 2380/tcp    # etcd peer
+    - 10250/tcp   # Kubelet API
+    - 10251/tcp   # kube-scheduler
+    - 10252/tcp   # kube-controller-manager
+    - 8472/udp    # Flannel VXLAN
+  when: inventory_hostname in groups['k8s_master']
+
+- name: Open firewall ports on worker nodes
+  firewalld:
+    port: "{{ item }}"
+    permanent: true
+    state: enabled
+    immediate: true
+  loop:
+    - 10250/tcp       # Kubelet API
+    - 8472/udp        # Flannel VXLAN
+    - 30000-32767/tcp # NodePort services
+  when: inventory_hostname in groups['k8s_workers']
+
+- name: Add cluster nodes to /etc/hosts
+  blockinfile:
+    path: /etc/hosts
+    block: |
+      {% for host in groups['k8s_cluster'] %}
+      {{ hostvars[host]['ansible_default_ipv4']['address'] }} {{ host }} {{ hostvars[host]['ansible_hostname'] }}
+      {% endfor %}
+    marker: "# {mark} ANSIBLE MANAGED - K8S CLUSTER HOSTS"
+
+- name: Enable firewalld masquerading
+  firewalld:
+    masquerade: true
+    permanent: true
+    state: enabled
+    immediate: true
+
+- name: Add cni0 to trusted zone
+  firewalld:
+    zone: trusted
+    interface: cni0
+    permanent: true
+    state: enabled
+    immediate: true
+
+- name: Add flannel.1 to trusted zone
+  firewalld:
+    zone: trusted
+    interface: flannel.1
+    permanent: true
+    state: enabled
+    immediate: true

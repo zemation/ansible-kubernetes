@@ -1,0 +1,6 @@
+---
+- name: Apply common configuration to all cluster nodes
+  hosts: k8s_cluster
+  gather_facts: true
+  roles:
+    - common
