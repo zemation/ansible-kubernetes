@@ -1,26 +1,27 @@
 ---
 - name: Check if cluster is already initialized
-  stat:
+  ansible.builtin.stat:
     path: /etc/kubernetes/admin.conf
   register: kubeadm_init_check
 
 - name: Initialize Kubernetes control plane
-  command: >
+  ansible.builtin.command: >
     kubeadm init
     --pod-network-cidr={{ pod_network_cidr }}
-    --control-plane-endpoint={{ inventory_hostname }}
+    --control-plane-endpoint={{ control_plane_endpoint }}
     --node-name={{ inventory_hostname_short }}
   when: not kubeadm_init_check.stat.exists
   register: kubeadm_init_output
+  no_log: true
 
 - name: Create .kube directory for root
-  file:
+  ansible.builtin.file:
     path: /root/.kube
     state: directory
     mode: '0750'
 
 - name: Copy admin.conf to root .kube/config
-  copy:
+  ansible.builtin.copy:
     src: /etc/kubernetes/admin.conf
     dest: /root/.kube/config
     remote_src: true
@@ -29,7 +30,7 @@
     mode: '0600'
 
 - name: Create .kube directory for ansible user
-  file:
+  ansible.builtin.file:
     path: "{{ ansible_user_dir }}/.kube"
     state: directory
     owner: "{{ ansible_user }}"
@@ -37,7 +38,7 @@
     mode: '0750'
 
 - name: Copy admin.conf to ansible user .kube/config
-  copy:
+  ansible.builtin.copy:
     src: /etc/kubernetes/admin.conf
     dest: "{{ ansible_user_dir }}/.kube/config"
     remote_src: true
@@ -45,42 +46,60 @@
     group: "{{ ansible_user }}"
     mode: '0600'
 
-- name: Create local .kube directory
-  local_action:
-    module: file
-    path: "{{ lookup('env', 'HOME') }}/.kube"
+- name: Create local kubeconfig artifact directory
+  ansible.builtin.file:
+    path: "{{ local_kubeconfig_path | dirname }}"
     state: directory
     mode: '0750'
+  delegate_to: localhost
   become: false
+  when: fetch_admin_kubeconfig | bool
 
-- name: Fetch kubeconfig to local machine
-  fetch:
+- name: Fetch admin kubeconfig to the explicitly configured local path
+  ansible.builtin.fetch:
     src: /etc/kubernetes/admin.conf
-    dest: "{{ lookup('env', 'HOME') }}/.kube/config"
+    dest: "{{ local_kubeconfig_path }}"
     flat: true
+  become: true
+  when: fetch_admin_kubeconfig | bool
 
 - name: Apply Flannel CNI manifest
-  command: kubectl apply -f {{ flannel_manifest_url }}
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - apply
+      - -f
+      - "{{ flannel_manifest_url }}"
   environment:
     KUBECONFIG: /etc/kubernetes/admin.conf
   register: flannel_apply
   changed_when: "'created' in flannel_apply.stdout or 'configured' in flannel_apply.stdout"
 
 - name: Wait for control plane node to become Ready
-  command: kubectl get node {{ inventory_hostname_short }} -o jsonpath='{.status.conditions[-1].type}'
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - get
+      - node
+      - "{{ inventory_hostname_short }}"
+      - -o
+      - "jsonpath={.status.conditions[?(@.type=='Ready')].status}"
   environment:
     KUBECONFIG: /etc/kubernetes/admin.conf
   register: node_ready
-  until: node_ready.stdout == "Ready"
+  until: node_ready.stdout == "True"
   retries: 20
   delay: 15
   changed_when: false
 
-- name: Generate kubeadm join token
-  command: kubeadm token create --print-join-command
+- name: Generate short-lived kubeadm join token
+  ansible.builtin.command: >-
+    kubeadm token create --ttl {{ kubeadm_join_token_ttl }} --print-join-command
   register: join_command_output
-  changed_when: false
+  changed_when: true
+  no_log: true
 
 - name: Store join command as a fact
-  set_fact:
+  ansible.builtin.set_fact:
     kubeadm_join_command: "{{ join_command_output.stdout }}"
+  no_log: true

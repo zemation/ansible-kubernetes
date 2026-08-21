@@ -1,6 +1,6 @@
 ---
 - name: Add Kubernetes yum repository
-  copy:
+  ansible.builtin.copy:
     dest: /etc/yum.repos.d/kubernetes.repo
     content: |
       [kubernetes]
@@ -13,23 +13,23 @@
     mode: '0644'
 
 - name: Install kubelet, kubeadm, and kubectl
-  dnf:
+  ansible.builtin.dnf:
     name:
       - kubelet
       - kubeadm
       - kubectl
-    state: latest
+    state: present
     disable_excludes: kubernetes
     update_cache: true
 
 - name: Enable and start kubelet
-  systemd:
+  ansible.builtin.systemd_service:
     name: kubelet
     enabled: true
     state: started
 
 - name: Configure crictl to use containerd
-  copy:
+  ansible.builtin.copy:
     dest: /etc/crictl.yaml
     content: |
       runtime-endpoint: unix:///run/containerd/containerd.sock

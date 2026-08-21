@@ -1,0 +1,5 @@
+*.retry
+.ansible/
+artifacts/
+inventory/hosts.local.ini
+*.vault-password

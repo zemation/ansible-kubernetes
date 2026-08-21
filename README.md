@@ -1,247 +1,152 @@
-# ansible-k8s-cluster
+# Ansible Kubernetes Cluster Template
 
-Ansible playbooks to provision and configure a production-style Kubernetes cluster on Rocky Linux using **containerd** as the container runtime and **Flannel** as the CNI plugin.
+A reusable Ansible template for bootstrapping a single-control-plane Kubernetes
+cluster on Rocky Linux 9 (or a closely compatible RHEL-family distribution),
+using containerd and Flannel.
 
-*Built with Ansible | Kubernetes 1.32.x | containerd | Flannel CNI*
+This repository is intentionally environment-neutral. The example inventory uses
+reserved `example.com` names and will not work until you copy and edit it.
 
----
+> [!IMPORTANT]
+> This is a production-style learning and bootstrap template, not a claim of a
+> production-ready cluster. Production normally requires multiple control planes,
+> a stable API endpoint, backups, monitoring, policy, and tested upgrades.
 
-## Cluster Layout
+## What it configures
 
-| Machine | Hostname | Role |
-|---|---|---|
-| Ansible Control Node | `sam.example.com` | Ansible, kubectl |
-| Control Plane | `kube-master01.example.com` | Kubernetes Control Plane |
-| Worker Node 1 | `kube-worker01.example.com` | Kubernetes Worker |
-| Worker Node 2 | `kube-worker02.example.com` | Kubernetes Worker |
+- Required kernel modules and networking sysctls
+- Optional firewalld rules for the API, kubelet, Flannel, and NodePort
+- containerd with the systemd cgroup driver
+- Kubernetes packages from the selected upstream minor-release repository
+- One kubeadm control plane, one or more workers, and pinned-release Flannel
 
----
+## Requirements
 
-## Stack
+- Ansible Core on the control host
+- SSH access with privilege escalation
+- Rocky Linux 9 or a compatible RHEL-family target
+- Unique hostnames, reachable addresses, and synchronized clocks
+- At least one control-plane host and one worker
+- Swap disabled, unless the role is explicitly allowed to disable it
 
-| Component | Choice | Reason |
-|---|---|---|
-| Kubernetes | 1.32.x | Latest stable |
-| Container Runtime | containerd | Recommended for K8s 1.32 |
-| CNI Plugin | Flannel | Simple, reliable for small clusters |
-| OS | Rocky Linux 9 | RHEL-compatible, enterprise grade |
-
----
-
-## Project Structure
-
-```
-k8s-cluster/
-├── ansible.cfg
-├── site.yml                         # Master playbook — runs everything in order
-├── common.yml
-├── containerd.yml
-├── kubernetes.yml
-├── master.yml
-├── worker.yml
-├── inventory/
-│   └── hosts.ini
-├── group_vars/
-│   └── k8s_cluster.yml
-└── roles/
-    ├── common/tasks/main.yml
-    ├── containerd/tasks/main.yml
-    ├── containerd/handlers/main.yml
-    ├── kubernetes/tasks/main.yml
-    ├── master/tasks/main.yml
-    └── worker/tasks/main.yml
-```
-
----
-
-## Prerequisites
-
-### Passwordless Sudo
-
-On each Kubernetes node, configure passwordless sudo for the Ansible user:
+Install the required collections:
 
 ```bash
-echo "ansible ALL=(ALL) NOPASSWD:ALL" | sudo tee /etc/sudoers.d/ansible
-sudo chmod 0440 /etc/sudoers.d/ansible
+ansible-galaxy collection install -r requirements.yml
 ```
 
-### SSH Key Setup
+## Configure before running
 
-Copy the SSH key from the control node to each Kubernetes node:
+1. Copy the example inventory; the local copy is ignored by Git:
+
+   ```bash
+   cp inventory/hosts.ini inventory/hosts.local.ini
+   ```
+
+2. Replace the example names and addresses:
+
+   ```ini
+   [k8s_master]
+   control-01 ansible_host=192.0.2.10
+
+   [k8s_workers]
+   worker-01 ansible_host=192.0.2.21
+   worker-02 ansible_host=192.0.2.22
+
+   [k8s_cluster:children]
+   k8s_master
+   k8s_workers
+   ```
+
+3. Review `group_vars/k8s_cluster.yml`:
+
+   | Variable | Default | Meaning |
+   |---|---|---|
+   | `kubernetes_version` | `1.36` | Upstream minor repository |
+   | `pod_network_cidr` | `10.244.0.0/16` | Flannel network; fixed by this template |
+   | `flannel_version` | `v0.28.8` | Pinned Flannel release |
+   | `manage_firewall` | `true` | Manage firewalld rules |
+   | `disable_swap` | `false` | Modify hosts to disable swap |
+   | `control_plane_endpoint` | first master address | Endpoint advertised by kubeadm |
+   | `fetch_admin_kubeconfig` | `false` | Copy cluster-admin credentials locally |
+
+4. Verify SSH host keys. Host-key checking is enabled. Connect interactively once
+   or maintain a managed `known_hosts` file; do not globally disable verification.
+
+5. Verify targeting and escalation:
+
+   ```bash
+   ansible -i inventory/hosts.local.ini k8s_cluster -m ping
+   ansible -i inventory/hosts.local.ini k8s_cluster -b -m command -a id
+   ```
+
+Use `--ask-become-pass` when appropriate. Unrestricted passwordless sudo is not a
+requirement and should only be granted after considering the threat model.
+
+## Run
+
+Preview the target set and proposed changes:
 
 ```bash
-ssh-copy-id ansible@kube-master01.example.com
-ssh-copy-id ansible@kube-worker01.example.com
-ssh-copy-id ansible@kube-worker02.example.com
+ansible-playbook -i inventory/hosts.local.ini site.yml --list-hosts
+ansible-playbook -i inventory/hosts.local.ini site.yml --check --diff
 ```
 
-### Verify Connectivity
+Some kubeadm and runtime operations cannot be fully predicted in check mode. Run:
 
 ```bash
-ansible k8s_cluster -m ping
+ansible-playbook -i inventory/hosts.local.ini site.yml
 ```
 
-Expected: `pong` from all nodes with no errors.
-
----
-
-## Configuration
-
-### inventory/hosts.ini
-
-Update with your actual hostnames or IPs:
-
-```ini
-[k8s_master]
-kube-master01.example.com
-
-[k8s_workers]
-kube-worker01.example.com
-kube-worker02.example.com
-
-[k8s_cluster:children]
-k8s_master
-k8s_workers
-```
-
-> The group names in `[k8s_cluster:children]` must exactly match the group names defined above.
-
-### group_vars/k8s_cluster.yml
-
-```yaml
----
-kubernetes_version: "1.32"
-pod_network_cidr: "10.244.0.0/16"
-flannel_manifest_url: "https://raw.githubusercontent.com/flannel-io/flannel/master/Documentation/kube-flannel.yml"
-```
-
-> `pod_network_cidr` must be `10.244.0.0/16` for Flannel. Do not change this value without also reconfiguring Flannel itself.
-
-### ansible.cfg
-
-| Option | Purpose |
-|---|---|
-| `remote_user` | SSH user on all target hosts |
-| `host_key_checking = False` | Skips SSH fingerprint prompts |
-| `result_format = yaml` | Cleaner, more readable output |
-| `callbacks_enabled` | `timer` prints total runtime; `profile_tasks` shows time per task |
-| `pipelining = True` | Combines SSH operations for faster runs |
-| `ssh_args` | Reuses SSH connections for 60 seconds per task |
-
----
-
-## Usage
-
-### Full cluster build
+Individual phases must be run in this order:
 
 ```bash
-ansible-playbook site.yml
+ansible-playbook -i inventory/hosts.local.ini common.yml
+ansible-playbook -i inventory/hosts.local.ini containerd.yml
+ansible-playbook -i inventory/hosts.local.ini kubernetes.yml
+ansible-playbook -i inventory/hosts.local.ini master.yml worker.yml
 ```
 
-### Individual phases
+The last two must share one invocation because the join command is held only in
+Ansible memory. Join tokens are credentials and are never stored in this repo.
+
+## Kubeconfig and verification
+
+The playbook does not overwrite the control host's kubeconfig. To opt in to a
+copy in the ignored `artifacts/` directory:
 
 ```bash
-ansible-playbook common.yml        # Phase 1 — baseline OS config
-ansible-playbook containerd.yml    # Phase 2 — container runtime
-ansible-playbook kubernetes.yml    # Phase 3 — K8s packages
-ansible-playbook master.yml worker.yml  # Phase 4 — init cluster and join workers
-```
-
-> `master.yml` and `worker.yml` must be run together so the join token fact is available to the worker role.
-
-### Verify the cluster
-
-```bash
+ansible-playbook -i inventory/hosts.local.ini site.yml \
+  -e fetch_admin_kubeconfig=true
+export KUBECONFIG="$PWD/artifacts/admin.conf"
 kubectl get nodes
+kubectl get pods --all-namespaces
 ```
 
-Expected output:
+Protect `admin.conf`: it grants cluster-admin privileges. Use scoped credentials
+for normal operation.
 
-```
-NAME                            STATUS   ROLES           AGE   VERSION
-kube-master01                   Ready    control-plane   Xm    v1.32.x
-kube-worker01.example.com       Ready    worker          Xm    v1.32.x
-kube-worker02.example.com       Ready    worker          Xm    v1.32.x
-```
+## Security and adaptation notes
+
+- Packages use `state: present`, avoiding surprise upgrades on normal reruns.
+- Flannel is pinned to a release rather than a mutable branch.
+- The full NodePort range and trusted CNI interfaces are broad defaults. Narrow
+  these rules when workload ports and source networks are known.
+- API audit logging, encryption at rest, Pod Security admission policy,
+  NetworkPolicies, external secrets, and CIS remediation need site-specific work.
+- `kubeadm init` is guarded by `/etc/kubernetes/admin.conf`. Rebuilding or changing
+  an initialized cluster is a lifecycle operation, not a routine rerun.
+
+## Validate contributions
 
 ```bash
-kubectl get pods -A
+ansible-playbook -i inventory/hosts.ini site.yml --syntax-check
+yamllint .
+ansible-lint
 ```
 
----
-
-## Role Reference
-
-### common
-Runs on all nodes. Loads required kernel modules (`overlay`, `br_netfilter`), sets sysctl parameters, confirms swap is disabled, opens firewall ports, adds cluster nodes to `/etc/hosts`, and configures firewalld masquerading and trusted CNI interfaces.
-
-### containerd
-Adds the Docker CE repository, installs `containerd.io`, generates the default config, and enables `SystemdCgroup = true` — required for Kubernetes 1.32 on Rocky Linux.
-
-### kubernetes
-Adds the Kubernetes yum repository, installs `kubelet`, `kubeadm`, and `kubectl`, enables kubelet, and configures `crictl` to use the containerd socket.
-
-### master
-Initializes the control plane with `kubeadm init`, sets up kubeconfig for root and the Ansible user, fetches kubeconfig to the local control node, applies the Flannel CNI manifest, waits for the node to become Ready, and generates the worker join token.
-
-### worker
-Joins each worker node to the cluster using the join command stored as a fact on the master, confirms kubelet is running, and labels the node with `node-role.kubernetes.io/worker=worker`.
-
----
-
-## Firewall Port Reference
-
-### Master Node
-
-| Port | Protocol | Purpose |
-|---|---|---|
-| 6443 | TCP | Kubernetes API Server |
-| 2379 | TCP | etcd client |
-| 2380 | TCP | etcd peer |
-| 10250 | TCP | Kubelet API |
-| 10251 | TCP | kube-scheduler |
-| 10252 | TCP | kube-controller-manager |
-| 8472 | UDP | Flannel VXLAN |
-
-### Worker Nodes
-
-| Port | Protocol | Purpose |
-|---|---|---|
-| 10250 | TCP | Kubelet API |
-| 8472 | UDP | Flannel VXLAN |
-| 30000-32767 | TCP | NodePort Services |
-
----
-
-## Appendix: Firewall Troubleshooting
-
-If pods cannot reach other pods on different nodes, DNS lookups time out from inside pods, or the kube-dns service IP is unreachable, the most common causes are:
-
-**Masquerade disabled** — firewalld NAT was off. Without it return traffic from the service network cannot get back to the originating pod:
-
-```bash
-ansible k8s_cluster -m command -a "firewall-cmd --add-masquerade --permanent" --become
-ansible k8s_cluster -m command -a "firewall-cmd --reload" --become
-```
-
-**CNI interfaces not in trusted zone** — `cni0` and `flannel.1` were unassigned, causing firewalld to block pod traffic crossing those interfaces:
-
-```bash
-ansible k8s_cluster -m command -a "firewall-cmd --zone=trusted --add-interface=cni0 --permanent" --become
-ansible k8s_cluster -m command -a "firewall-cmd --zone=trusted --add-interface=flannel.1 --permanent" --become
-ansible k8s_cluster -m command -a "firewall-cmd --reload" --become
-```
-
-**Verify DNS resolution:**
-
-```bash
-kubectl run dns-test --image=busybox:1.36 --rm -it --restart=Never -- nslookup kubernetes.default.svc.cluster.local
-```
-
-> Both fixes are now incorporated into the common role and run automatically.
-
----
+The last two are optional developer tools and may need local or CI installation.
 
 ## License
 
-MIT
+MIT; see `LICENSE`.

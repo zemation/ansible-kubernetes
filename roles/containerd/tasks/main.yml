@@ -1,43 +1,47 @@
 ---
-- name: Add Docker CE repository
-  get_url:
-    url: https://download.docker.com/linux/centos/docker-ce.repo
-    dest: /etc/yum.repos.d/docker-ce.repo
-    mode: '0644'
+- name: Trust Docker repository package-signing key
+  ansible.builtin.rpm_key:
+    key: https://download.docker.com/linux/centos/gpg
+    state: present
+
+- name: Configure Docker CE stable repository for containerd
+  ansible.builtin.yum_repository:
+    name: docker-ce-stable
+    description: Docker CE Stable - $basearch
+    baseurl: https://download.docker.com/linux/centos/$releasever/$basearch/stable
+    enabled: true
+    gpgcheck: true
+    gpgkey: https://download.docker.com/linux/centos/gpg
+    file: docker-ce
 
 - name: Install containerd.io
-  dnf:
+  ansible.builtin.dnf:
     name: containerd.io
-    state: latest
+    state: present
     update_cache: true
 
 - name: Create containerd config directory
-  file:
+  ansible.builtin.file:
     path: /etc/containerd
     state: directory
     mode: '0755'
 
 - name: Generate default containerd config
-  command: containerd config default
+  ansible.builtin.command: containerd config default
   register: containerd_config_output
   changed_when: false
 
 - name: Write containerd config
-  copy:
-    content: "{{ containerd_config_output.stdout }}"
+  ansible.builtin.copy:
+    content: >-
+      {{ containerd_config_output.stdout
+         | regex_replace('SystemdCgroup = false', 'SystemdCgroup = true') }}
     dest: /etc/containerd/config.toml
     mode: '0644'
   notify: Restart containerd
 
-- name: Enable SystemdCgroup in containerd config
-  replace:
-    path: /etc/containerd/config.toml
-    regexp: 'SystemdCgroup = false'
-    replace: 'SystemdCgroup = true'
-  notify: Restart containerd
-
 - name: Enable and start containerd
-  systemd:
+  ansible.builtin.systemd_service:
     name: containerd
     enabled: true
     state: started

@@ -1,10 +1,20 @@
 ---
-# Kubernetes version
-kubernetes_version: "1.32"
+# Kubernetes minor release repository. Review this before every deployment.
+kubernetes_version: "1.36"
 
 # Pod network CIDR - required by Flannel, do not change
 pod_network_cidr: "10.244.0.0/16"
 
-# Flannel manifest
-flannel_manifest_url: "https://raw.githubusercontent.com/flannel-io/flannel/master/Documentation/kube-flannel.yml"
+# Pin third-party manifests to a release; never deploy from a moving branch.
+flannel_version: "v0.28.8"
+flannel_manifest_url: "https://github.com/flannel-io/flannel/releases/download/{{ flannel_version }}/kube-flannel.yml"
 
+# Template safety controls.
+manage_firewall: true
+disable_swap: false
+fetch_admin_kubeconfig: false
+local_kubeconfig_path: "{{ playbook_dir }}/artifacts/admin.conf"
+kubeadm_join_token_ttl: "15m"
+
+# Override for a load balancer/VIP in HA installations.
+control_plane_endpoint: "{{ hostvars[groups['k8s_master'][0]].ansible_host | default(groups['k8s_master'][0]) }}"

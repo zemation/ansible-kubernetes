@@ -1,16 +1,34 @@
 ---
+- name: Validate supported target operating system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'RedHat'
+      - ansible_facts.distribution_major_version | int == 9
+    fail_msg: This template supports Rocky Linux 9 and compatible RHEL-family systems.
+
+- name: Validate cluster inventory and network settings
+  ansible.builtin.assert:
+    that:
+      - groups['k8s_master'] | length == 1
+      - groups['k8s_workers'] | length >= 1
+      - pod_network_cidr == '10.244.0.0/16'
+    fail_msg: >-
+      This template supports one Rocky/RHEL-compatible 9 control plane, at least
+      one worker, and Flannel's default 10.244.0.0/16 pod CIDR.
+  run_once: true
+
 - name: Load overlay kernel module
-  modprobe:
+  community.general.modprobe:
     name: overlay
     state: present
 
 - name: Load br_netfilter kernel module
-  modprobe:
+  community.general.modprobe:
     name: br_netfilter
     state: present
 
 - name: Persist kernel modules across reboots
-  copy:
+  ansible.builtin.copy:
     dest: /etc/modules-load.d/k8s.conf
     content: |
       overlay
@@ -18,7 +36,7 @@
     mode: '0644'
 
 - name: Set required sysctl parameters
-  sysctl:
+  ansible.posix.sysctl:
     name: "{{ item.key }}"
     value: "{{ item.value }}"
     sysctl_file: /etc/sysctl.d/k8s.conf
@@ -29,30 +47,60 @@
     - { key: "net.bridge.bridge-nf-call-ip6tables", value: "1" }
     - { key: "net.ipv4.ip_forward",                 value: "1" }
 
-- name: Confirm swap is disabled
-  command: swapon --show
+- name: Disable active swap when requested
+  ansible.builtin.command: swapoff -a
+  when:
+    - disable_swap | bool
+    - ansible_facts.swaptotal_mb | int > 0
+
+- name: Remove swap entries from fstab when requested
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^(\s*[^#\n]+\s+\S+\s+swap\s+.*)$'
+    replace: '# \1 # disabled by Ansible for Kubernetes'
+  when: disable_swap | bool
+
+- name: Require swap to be disabled
+  ansible.builtin.assert:
+    that: ansible_facts.swaptotal_mb | int == 0 or disable_swap | bool
+    fail_msg: >-
+      Swap is enabled. Disable it yourself or explicitly set disable_swap=true.
+
+- name: Confirm swap is disabled after configuration
+  ansible.builtin.command: swapon --noheadings --show
   register: swap_check
   changed_when: false
   failed_when: swap_check.stdout != ""
 
+- name: Install firewalld when firewall management is enabled
+  ansible.builtin.dnf:
+    name: firewalld
+    state: present
+  when: manage_firewall | bool
+
+- name: Enable firewalld when firewall management is enabled
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+  when: manage_firewall | bool
+
 - name: Open firewall ports on master nodes
-  firewalld:
+  ansible.posix.firewalld:
     port: "{{ item }}"
     permanent: true
     state: enabled
     immediate: true
   loop:
     - 6443/tcp    # Kubernetes API server
-    - 2379/tcp    # etcd client
-    - 2380/tcp    # etcd peer
     - 10250/tcp   # Kubelet API
-    - 10251/tcp   # kube-scheduler
-    - 10252/tcp   # kube-controller-manager
     - 8472/udp    # Flannel VXLAN
-  when: inventory_hostname in groups['k8s_master']
+  when:
+    - manage_firewall | bool
+    - inventory_hostname in groups['k8s_master']
 
 - name: Open firewall ports on worker nodes
-  firewalld:
+  ansible.posix.firewalld:
     port: "{{ item }}"
     permanent: true
     state: enabled
@@ -61,36 +109,42 @@
     - 10250/tcp       # Kubelet API
     - 8472/udp        # Flannel VXLAN
     - 30000-32767/tcp # NodePort services
-  when: inventory_hostname in groups['k8s_workers']
+  when:
+    - manage_firewall | bool
+    - inventory_hostname in groups['k8s_workers']
 
 - name: Add cluster nodes to /etc/hosts
-  blockinfile:
+  ansible.builtin.blockinfile:
     path: /etc/hosts
     block: |
       {% for host in groups['k8s_cluster'] %}
-      {{ hostvars[host]['ansible_default_ipv4']['address'] }} {{ host }} {{ hostvars[host]['ansible_hostname'] }}
+      {{ hostvars[host].ansible_host
+         | default(hostvars[host].ansible_default_ipv4.address) }} {{ host }} {{ hostvars[host].ansible_hostname }}
       {% endfor %}
     marker: "# {mark} ANSIBLE MANAGED - K8S CLUSTER HOSTS"
 
 - name: Enable firewalld masquerading
-  firewalld:
+  ansible.posix.firewalld:
     masquerade: true
     permanent: true
     state: enabled
     immediate: true
+  when: manage_firewall | bool
 
 - name: Add cni0 to trusted zone
-  firewalld:
+  ansible.posix.firewalld:
     zone: trusted
     interface: cni0
     permanent: true
     state: enabled
     immediate: true
+  when: manage_firewall | bool
 
 - name: Add flannel.1 to trusted zone
-  firewalld:
+  ansible.posix.firewalld:
     zone: trusted
     interface: flannel.1
     permanent: true
     state: enabled
     immediate: true
+  when: manage_firewall | bool

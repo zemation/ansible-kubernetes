@@ -1,24 +1,31 @@
 ---
 - name: Check if node is already joined
-  stat:
+  ansible.builtin.stat:
     path: /etc/kubernetes/kubelet.conf
   register: kubelet_conf_check
 
 - name: Join worker node to cluster
-  command: "{{ hostvars[groups['k8s_master'][0]]['kubeadm_join_command'] }}"
+  ansible.builtin.command: "{{ hostvars[groups['k8s_master'][0]].kubeadm_join_command }}"
   when: not kubelet_conf_check.stat.exists
+  no_log: true
 
 - name: Confirm kubelet is running after join
-  systemd:
+  ansible.builtin.systemd_service:
     name: kubelet
     state: started
     enabled: true
 
 - name: Label worker node
   delegate_to: "{{ groups['k8s_master'][0] }}"
-  command: >
-    kubectl label node {{ inventory_hostname }}
-    node-role.kubernetes.io/worker=worker --overwrite
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - label
+      - node
+      - "{{ inventory_hostname_short }}"
+      - node-role.kubernetes.io/worker=worker
+      - --overwrite
   environment:
     KUBECONFIG: /etc/kubernetes/admin.conf
-  changed_when: true
+  register: worker_label
+  changed_when: "'not labeled' not in worker_label.stdout"
